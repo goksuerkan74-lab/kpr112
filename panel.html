@@ -1,0 +1,333 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simüle 112 – Dispeçer Paneli</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #f3f4f6; color: #1f2937; }
+  header { background: #b71c1c; color: #fff; padding: 12px 20px; display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  header h1 { font-size: 20px; margin: 0; flex: 1; }
+  main { padding: 16px 20px; display: grid; gap: 16px; max-width: 1200px; margin: 0 auto; }
+  .kart { background: #fff; border-radius: 12px; padding: 16px; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  .satir { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+  label { font-size: 15px; }
+  input, select { font-size: 16px; padding: 6px 8px; }
+  button { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 1px solid #ccc; background: #fff; cursor: pointer; }
+  button.ana { background: #1565c0; color: #fff; border: 0; }
+  button.cevap { background: #2e7d32; color: #fff; border: 0; font-size: 22px; padding: 14px 28px; animation: yanip 1s infinite; }
+  button.kapat { background: #c62828; color: #fff; border: 0; }
+  @keyframes yanip { 50% { opacity: .55; } }
+  .gizli { display: none !important; }
+  #durum { font-weight: 600; }
+  .rakamlar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .rakam { background: #f9fafb; border-radius: 10px; padding: 12px; text-align: center; }
+  .rakam span { font-size: 14px; color: #6b7280; }
+  .rakam b { display: block; font-size: 48px; font-variant-numeric: tabular-nums; }
+  .iyi { color: #2e7d32; } .kotu { color: #c62828; } .notr { color: #1f2937; }
+  #oneri { font-size: 26px; font-weight: 700; text-align: center; padding: 14px; border-radius: 10px; background: #fff8e1; }
+  canvas { width: 100%; height: 170px; display: block; }
+  .grafikBaslik { font-size: 14px; color: #6b7280; margin: 6px 0 2px; }
+  #sure { font-size: 28px; font-variant-numeric: tabular-nums; }
+  .kucuk { font-size: 13px; color: #6b7280; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚑 Simüle 112 – Dispeçer Paneli</h1>
+  <div>Oda kodu: <b id="odaGoster">–</b></div>
+  <div id="durum">Başlatılmadı</div>
+</header>
+
+<main>
+  <!-- Kurulum -->
+  <div class="kart" id="kurulum">
+    <div class="satir">
+      <label>Oda kodu <input id="odaKodu" size="8" inputmode="numeric"></label>
+      <button class="ana" id="baslatBtn">Paneli başlat</button>
+      <span class="kucuk">Telefondaki "Araştırmacı ayarları"na aynı kodu yazın.</span>
+    </div>
+  </div>
+
+  <!-- Seans bilgileri -->
+  <div class="kart">
+    <div class="satir">
+      <label>Katılımcı no <input id="katilimci" size="10"></label>
+      <label>Grup
+        <select id="grup">
+          <option value="A">A – Kontrol (veri gizli, sadece sesli yönlendirme)</option>
+          <option value="B" selected>B – Müdahale (canlı veri görünür)</option>
+        </select>
+      </label>
+      <button id="csvBtn">Seans verisini indir (CSV)</button>
+      <button id="temizleBtn">Yeni seans (temizle)</button>
+    </div>
+  </div>
+
+  <!-- Çağrı -->
+  <div class="kart satir">
+    <div>Görüşme süresi: <span id="sure">00:00</span></div>
+    <button class="cevap gizli" id="cevapBtn">📞 Gelen çağrı – Cevapla</button>
+    <button class="kapat gizli" id="kapatBtn">Görüşmeyi bitir</button>
+  </div>
+
+  <!-- Canlı veri (grup A'da gizlenir) -->
+  <div id="veriAlani" class="grid" style="display:grid; gap:16px">
+    <div class="kart">
+      <div class="rakamlar">
+        <div class="rakam"><span>Hız (hedef 100–120/dk)</span><b id="vHiz" class="notr">–</b></div>
+        <div class="rakam"><span>Derinlik (hedef 5–6 cm)</span><b id="vDer" class="notr">–</b></div>
+        <div class="rakam"><span>Bası sayısı</span><b id="vSay">0</b></div>
+        <div class="rakam"><span>Şu anki duraklama</span><b id="vDur">–</b></div>
+      </div>
+    </div>
+    <div id="oneri">Çağrı bekleniyor</div>
+    <div class="kart">
+      <div class="grafikBaslik">Derinlik (cm) – son 40 bası, yeşil bant = hedef</div>
+      <canvas id="cDer"></canvas>
+      <div class="grafikBaslik">Hız (bası/dk) – son 40 bası</div>
+      <canvas id="cHiz"></canvas>
+      <div class="kucuk">Not: Derinlik değerleri pilot çalışmada Resusci Anne ile doğrulanana kadar yaklaşık kabul edilmelidir.</div>
+    </div>
+  </div>
+  <div id="gizliMesaj" class="kart gizli" style="text-align:center;font-size:20px">
+    Grup A: canlı veri gizli. Standart telefon-KPR yönlendirmesini yapın. (Veri arka planda kaydediliyor.)
+  </div>
+</main>
+
+<audio id="uzakSes" autoplay></audio>
+
+<script src="peerjs.min.js"></script>
+<script src="ortak.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+  var peer = null, gelenCagri = null, aktifCagri = null, baglanti = null, yerelAkis = null;
+  var basilar = [];        // seans kaydı
+  var olaylar = [];        // çağrı başlangıç/bitiş vb.
+  var sonBasiZamani = null, cagriBaslangic = null, sureZam = null;
+  var sesBaglam = null, zilZam = null;
+
+  // oda kodu: kayıtlı yoksa rastgele 4 haneli
+  $('odaKodu').value = localStorage.getItem('kpr_panel_oda') || String(Math.floor(1000 + Math.random() * 9000));
+  $('grup').value = localStorage.getItem('kpr_panel_grup') || 'B';
+  $('grup').addEventListener('change', function () { localStorage.setItem('kpr_panel_grup', $('grup').value); grupGoster(); });
+  function grupGoster() {
+    var a = $('grup').value === 'A';
+    $('veriAlani').classList.toggle('gizli', a);
+    $('gizliMesaj').classList.toggle('gizli', !a);
+    if (!a) ciz();
+  }
+  grupGoster();
+
+  function durum(m) { $('durum').textContent = m; }
+  function olay(m) { olaylar.push([new Date().toISOString(), m]); }
+
+  // --- zil sesi ---
+  function zilBaslat() {
+    try {
+      sesBaglam = sesBaglam || new (window.AudioContext || window.webkitAudioContext)();
+      var cal = function () {
+        [0, 0.25].forEach(function (gec) {
+          var o = sesBaglam.createOscillator(), g = sesBaglam.createGain();
+          o.frequency.value = 880; g.gain.value = 0.2;
+          o.connect(g); g.connect(sesBaglam.destination);
+          o.start(sesBaglam.currentTime + gec); o.stop(sesBaglam.currentTime + gec + 0.18);
+        });
+      };
+      cal(); zilZam = setInterval(cal, 1500);
+    } catch (e) {}
+  }
+  function zilDurdur() { if (zilZam) { clearInterval(zilZam); zilZam = null; } }
+
+  // --- paneli başlat ---
+  $('baslatBtn').addEventListener('click', function () {
+    var kod = $('odaKodu').value.trim();
+    if (!kod) return;
+    localStorage.setItem('kpr_panel_oda', kod);
+    sesBaglam = sesBaglam || new (window.AudioContext || window.webkitAudioContext)();
+    if (peer) peer.destroy();
+    durum('Bağlanıyor…');
+    peer = new Peer(KPR_ONEK + kod, KPR_PEER_AYAR);
+    peer.on('open', function () {
+      durum('Hazır – çağrı bekleniyor');
+      $('odaGoster').textContent = kod;
+      $('kurulum').classList.add('gizli');
+    });
+    peer.on('error', function (err) {
+      if (err.type === 'unavailable-id') durum('Bu oda kodu kullanımda. Başka bir kod deneyin.');
+      else durum('Hata: ' + err.type);
+      $('kurulum').classList.remove('gizli');
+    });
+    peer.on('disconnected', function () { durum('Sunucu bağlantısı koptu, yeniden bağlanıyor…'); peer.reconnect(); });
+
+    peer.on('connection', function (c) {
+      baglanti = c;
+      if (c.metadata && c.metadata.katilimci && !$('katilimci').value) $('katilimci').value = c.metadata.katilimci;
+      c.on('data', veriGeldi);
+      c.on('close', function () { olay('veri bağlantısı kapandı'); });
+    });
+
+    peer.on('call', function (call) {
+      gelenCagri = call;
+      if (call.metadata && call.metadata.katilimci && !$('katilimci').value) $('katilimci').value = call.metadata.katilimci;
+      durum('GELEN ÇAĞRI');
+      $('oneri').textContent = 'Gelen çağrı';
+      $('cevapBtn').classList.remove('gizli');
+      olay('çağrı geldi');
+      zilBaslat();
+      call.on('close', gorusmeBitti);
+    });
+  });
+
+  // --- cevapla ---
+  $('cevapBtn').addEventListener('click', async function () {
+    zilDurdur();
+    $('cevapBtn').classList.add('gizli');
+    try {
+      yerelAkis = yerelAkis || await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+    } catch (e) { durum('Mikrofon izni verilmedi!'); return; }
+    aktifCagri = gelenCagri;
+    aktifCagri.answer(yerelAkis);
+    aktifCagri.on('stream', function (uzak) { $('uzakSes').srcObject = uzak; $('uzakSes').play().catch(function () {}); });
+    cagriBaslangic = Date.now();
+    olay('çağrı cevaplandı');
+    durum('Görüşmede');
+    $('kapatBtn').classList.remove('gizli');
+    $('oneri').textContent = 'Bası bekleniyor…';
+    sureZam = setInterval(saniyelik, 250);
+  });
+
+  $('kapatBtn').addEventListener('click', function () {
+    try { if (baglanti && baglanti.open) baglanti.send({ tip: 'kapat' }); } catch (e) {}
+    try { if (aktifCagri) aktifCagri.close(); } catch (e) {}
+    gorusmeBitti();
+  });
+
+  function gorusmeBitti() {
+    zilDurdur();
+    if (!cagriBaslangic && !gelenCagri) return;
+    olay('görüşme bitti');
+    clearInterval(sureZam);
+    $('cevapBtn').classList.add('gizli');
+    $('kapatBtn').classList.add('gizli');
+    durum('Görüşme bitti – verileri indirin');
+    $('oneri').textContent = 'Görüşme bitti';
+    gelenCagri = null; aktifCagri = null; cagriBaslangic = null;
+  }
+
+  // --- veri ---
+  function veriGeldi(m) {
+    if (!m || !m.tip) return;
+    if (m.tip === 'merhaba') { olay('telefon bağlandı, katılımcı=' + (m.katilimci || '')); return; }
+    if (m.tip === 'bitti') { gorusmeBitti(); return; }
+    if (m.tip !== 'basi') return;
+    m.alinan = new Date().toISOString();
+    m.gorunur = $('grup').value === 'B';
+    basilar.push(m);
+    sonBasiZamani = Date.now();
+    $('vSay').textContent = m.no;
+    if (m.hiz !== null) { $('vHiz').textContent = Math.round(m.hiz); $('vHiz').className = renk(m.hiz, 100, 120); }
+    if (m.derinlik !== null) { $('vDer').textContent = m.derinlik.toFixed(1).replace('.', ','); $('vDer').className = renk(m.derinlik, 5, 6); }
+    oneriGuncelle();
+    if ($('grup').value === 'B') ciz();
+  }
+  function renk(x, a, b) { return x >= a && x <= b ? 'iyi' : 'kotu'; }
+
+  function sonOrtalama(alan, n) {
+    var d = basilar.filter(function (b) { return b[alan] !== null; }).slice(-n);
+    if (d.length < 2) return null;
+    return d.reduce(function (s, b) { return s + b[alan]; }, 0) / d.length;
+  }
+
+  function oneriGuncelle() {
+    var dur = sonBasiZamani ? (Date.now() - sonBasiZamani) / 1000 : null;
+    var el = $('oneri');
+    if (dur !== null && dur > 2) {
+      el.textContent = '⚠ Bası durdu! "Basmaya devam edin – göğsün ortasına, sert ve hızlı"';
+      el.style.background = '#ffebee'; return;
+    }
+    var h = sonOrtalama('hiz', 5), d = sonOrtalama('derinlik', 5), m = [];
+    if (h !== null) { if (h < 100) m.push('"Daha hızlı basın"'); else if (h > 120) m.push('"Biraz yavaşlayın"'); }
+    if (d !== null) { if (d < 5) m.push('"Daha güçlü, daha derin basın"'); else if (d > 6) m.push('"Biraz daha hafif basın"'); }
+    if (h === null && d === null) { el.textContent = 'Bası bekleniyor…'; el.style.background = '#fff8e1'; return; }
+    el.textContent = m.length ? m.join('  •  ') : '✓ "Çok iyi, aynen böyle devam edin"';
+    el.style.background = m.length ? '#fff8e1' : '#e8f5e9';
+  }
+
+  function saniyelik() {
+    if (cagriBaslangic) {
+      var s = Math.floor((Date.now() - cagriBaslangic) / 1000);
+      $('sure').textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }
+    if (sonBasiZamani) {
+      var dur = (Date.now() - sonBasiZamani) / 1000;
+      $('vDur').textContent = dur > 1.5 ? dur.toFixed(0) + ' sn' : '–';
+      $('vDur').className = dur > 2 ? 'kotu' : 'notr';
+      oneriGuncelle();
+    }
+  }
+
+  // --- grafikler ---
+  function grafik(id, alan, ymin, ymax, hedefA, hedefB, cubuk) {
+    var c = $(id), oran = window.devicePixelRatio || 1;
+    var W = c.clientWidth, H = c.clientHeight;
+    c.width = W * oran; c.height = H * oran;
+    var x = c.getContext('2d'); x.scale(oran, oran);
+    var sol = 34, alt = 4, ust = 4, gW = W - sol - 6, gH = H - alt - ust;
+    var y = function (v) { return ust + gH * (1 - (Math.min(Math.max(v, ymin), ymax) - ymin) / (ymax - ymin)); };
+    x.clearRect(0, 0, W, H);
+    x.fillStyle = 'rgba(46,125,50,.15)';
+    x.fillRect(sol, y(hedefB), gW, y(hedefA) - y(hedefB));
+    x.strokeStyle = '#e5e7eb'; x.fillStyle = '#6b7280'; x.font = '11px system-ui';
+    var adim = (ymax - ymin) / 4;
+    for (var v = ymin; v <= ymax + 1e-9; v += adim) {
+      x.beginPath(); x.moveTo(sol, y(v)); x.lineTo(sol + gW, y(v)); x.stroke();
+      x.fillText(String(Math.round(v * 10) / 10), 2, y(v) + 4);
+    }
+    var d = basilar.filter(function (b) { return b[alan] !== null; }).slice(-40);
+    var w = gW / 40;
+    d.forEach(function (b, i) {
+      var val = b[alan], iyi = val >= hedefA && val <= hedefB;
+      x.fillStyle = iyi ? '#2e7d32' : '#c62828';
+      var px = sol + i * w;
+      if (cubuk) x.fillRect(px + w * 0.15, y(val), w * 0.7, y(ymin) - y(val));
+      else { x.beginPath(); x.arc(px + w / 2, y(val), Math.min(5, w / 2.5), 0, 7); x.fill(); }
+    });
+  }
+  function ciz() {
+    grafik('cDer', 'derinlik', 0, 8, 5, 6, true);
+    grafik('cHiz', 'hiz', 60, 160, 100, 120, false);
+  }
+  window.addEventListener('resize', function () { if ($('grup').value === 'B') ciz(); });
+  ciz();
+
+  // --- CSV ---
+  $('csvBtn').addEventListener('click', function () {
+    var kat = $('katilimci').value.trim() || 'katilimci';
+    var grup = $('grup').value;
+    var satir = [['katilimci', 'grup', 'alinan_zaman', 'telefon_zaman_sn', 'basi_no', 'hiz_dk', 'derinlik_cm', 'dispecer_veriyi_goruyor']];
+    basilar.forEach(function (b) {
+      satir.push([kat, grup, b.alinan, kprSayi(b.t, 3), b.no, kprSayi(b.hiz, 1), kprSayi(b.derinlik, 2), b.gorunur ? 'evet' : 'hayir']);
+    });
+    kprCsvIndir('seans_' + kat + '_grup' + grup + '_' + kprZamanDamgasi() + '.csv', satir);
+    kprCsvIndir('olaylar_' + kat + '_' + kprZamanDamgasi() + '.csv', [['zaman', 'olay']].concat(olaylar));
+  });
+
+  $('temizleBtn').addEventListener('click', function () {
+    if (basilar.length && !confirm('Bu seansın verisi silinecek. İndirdiniz mi?')) return;
+    basilar = []; olaylar = []; sonBasiZamani = null;
+    $('katilimci').value = ''; $('vHiz').textContent = '–'; $('vDer').textContent = '–';
+    $('vSay').textContent = '0'; $('vDur').textContent = '–'; $('sure').textContent = '00:00';
+    $('vHiz').className = $('vDer').className = 'notr';
+    $('oneri').textContent = 'Çağrı bekleniyor'; $('oneri').style.background = '#fff8e1';
+    durum(peer && peer.open ? 'Hazır – çağrı bekleniyor' : 'Başlatılmadı');
+    ciz();
+  });
+})();
+</script>
+</body>
+</html>

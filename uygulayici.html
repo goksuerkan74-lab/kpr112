@@ -1,0 +1,246 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Acil Çağrı</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  .ekran { min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; gap: 18px; }
+  .gizli { display: none !important; }
+  button { font-size: 20px; border: 0; border-radius: 14px; padding: 16px 22px; cursor: pointer; }
+  #araBtn { background: #d32f2f; color: #fff; font-size: 30px; width: 230px; height: 230px; border-radius: 50%; font-weight: 700; }
+  #bitirBtn { background: #d32f2f; color: #fff; }
+  .ikincil { background: #333; color: #eee; font-size: 16px; padding: 10px 14px; }
+  #durum { font-size: 22px; }
+  #sure { font-size: 48px; font-variant-numeric: tabular-nums; }
+  .uyari { background: #5d4037; padding: 10px; border-radius: 8px; font-size: 15px; }
+  .geri { display: flex; gap: 14px; }
+  .kutu { background: #222; border-radius: 12px; padding: 12px 18px; min-width: 130px; }
+  .kutu b { display: block; font-size: 42px; }
+  .iyi { color: #66bb6a; } .kotu { color: #ef5350; }
+  details { background: #1d1d1d; border-radius: 10px; padding: 10px; width: 100%; max-width: 420px; text-align: left; }
+  label { display: block; margin: 8px 0; font-size: 16px; }
+  input[type=text], input[type=number] { font-size: 18px; padding: 6px; width: 100%; }
+  small { color: #999; }
+</style>
+</head>
+<body>
+
+<!-- 1. Başlangıç ekranı -->
+<div id="ekranBasla" class="ekran">
+  <div style="font-size:20px">Acil durumda aşağıdaki düğmeye basın</div>
+  <button id="araBtn">📞<br>112</button>
+  <details id="ayarlar">
+    <summary>Araştırmacı ayarları</summary>
+    <label>Oda kodu (panelde yazan)
+      <input id="odaKodu" type="text" inputmode="numeric"></label>
+    <label>Katılımcı no
+      <input id="katilimci" type="text"></label>
+    <label><input id="geriBildirim" type="checkbox"> Telefonda hız/derinlik göster (sadece test veya grup C)</label>
+    <label>Kalibrasyon katsayısı (pilot sonrası)
+      <input id="kalibrasyon" type="number" step="0.01" value="1.00"></label>
+    <button class="ikincil" id="testBtn">Sadece ölç (bağlantısız test)</button>
+    <p><small>Ayarlar bu telefonda saklanır. Gönüllüye vermeden önce kapatın.</small></p>
+  </details>
+</div>
+
+<!-- 2. Görüşme ekranı -->
+<div id="ekranGorusme" class="ekran gizli">
+  <div id="durum">Aranıyor…</div>
+  <div id="sure">00:00</div>
+  <div id="sensorUyari" class="uyari gizli">Hareket sensörü veri vermiyor. Chrome ile açtığınızdan emin olun.</div>
+  <div id="geriAlan" class="geri gizli">
+    <div class="kutu">Hız<b id="gHiz">–</b><small>/dk (100–120)</small></div>
+    <div class="kutu">Derinlik<b id="gDer">–</b><small>cm (5–6)</small></div>
+  </div>
+  <div id="sayac" style="color:#999"></div>
+  <button id="bitirBtn">Görüşmeyi bitir</button>
+  <button class="ikincil gizli" id="hamBtn">Ham sensör verisini indir (CSV)</button>
+</div>
+
+<audio id="uzakSes" autoplay playsinline></audio>
+
+<script src="peerjs.min.js"></script>
+<script src="ortak.js"></script>
+<script src="kpr-olcum.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+
+  // --- ayarları hatırla ---
+  ['odaKodu', 'katilimci', 'kalibrasyon'].forEach(function (id) {
+    var k = localStorage.getItem('kpr_' + id); if (k !== null) $(id).value = k;
+    $(id).addEventListener('change', function () { localStorage.setItem('kpr_' + id, $(id).value); });
+  });
+  $('geriBildirim').checked = localStorage.getItem('kpr_geriBildirim') === '1';
+  $('geriBildirim').addEventListener('change', function () {
+    localStorage.setItem('kpr_geriBildirim', $('geriBildirim').checked ? '1' : '0');
+  });
+
+  var peer = null, cagri = null, baglanti = null, yerelAkis = null, wakeLock = null;
+  var baslangic = null, sureZamanlayici = null, sensorSayisi = 0;
+  var ham = [];          // ham sensör kaydı (pilot doğrulama için)
+  var basilar = [];
+  var olcer = null;
+  var cevrimdisi = false;
+  var cagriBasladi = null;
+
+  // --- çalma sesi (Türkiye arama sesi ~ 450 Hz, 1 sn açık 4 sn kapalı) ---
+  var sesBaglam = null, caliyor = null;
+  function caldirBaslat() {
+    try {
+      sesBaglam = sesBaglam || new (window.AudioContext || window.webkitAudioContext)();
+      var bip = function () {
+        var o = sesBaglam.createOscillator(), g = sesBaglam.createGain();
+        o.frequency.value = 450; g.gain.value = 0.15;
+        o.connect(g); g.connect(sesBaglam.destination);
+        o.start(); o.stop(sesBaglam.currentTime + 1);
+      };
+      bip(); caliyor = setInterval(bip, 4000);
+    } catch (e) {}
+  }
+  function caldirDurdur() { if (caliyor) { clearInterval(caliyor); caliyor = null; } }
+
+  // --- hareket sensörü ---
+  function hareket(e) {
+    var g = e.accelerationIncludingGravity;
+    if (!g || g.x === null) return;
+    sensorSayisi++;
+    var t = e.timeStamp / 1000;
+    if (baslangic === null) return;
+    ham.push([(t - baslangic).toFixed(4), g.x.toFixed(3), g.y.toFixed(3), g.z.toFixed(3)]);
+    olcer.ekle(t, g.x, g.y, g.z);
+  }
+
+  function basiGeldi(b) {
+    var kayit = { tip: 'basi', t: +(b.t - baslangic).toFixed(3), no: b.no,
+                  hiz: b.hiz === null ? null : +b.hiz.toFixed(1),
+                  derinlik: b.derinlik === null ? null : +b.derinlik.toFixed(2) };
+    basilar.push(kayit);
+    if (baglanti && baglanti.open) baglanti.send(kayit);
+    $('sayac').textContent = 'Bası: ' + b.no;
+    if (b.hiz !== null) {
+      $('gHiz').textContent = Math.round(b.hiz);
+      $('gHiz').className = (b.hiz >= 100 && b.hiz <= 120) ? 'iyi' : 'kotu';
+    }
+    if (b.derinlik !== null) {
+      $('gDer').textContent = b.derinlik.toFixed(1);
+      $('gDer').className = (b.derinlik >= 5 && b.derinlik <= 6) ? 'iyi' : 'kotu';
+    }
+  }
+
+  async function izinlerVeSensor() {
+    // iPhone için izin (Android'de gerekmez ama zararı yok)
+    if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
+      try { await DeviceMotionEvent.requestPermission(); } catch (e) {}
+    }
+    olcer = new KPROlcer({ onBasi: basiGeldi, kalibrasyon: parseFloat($('kalibrasyon').value) || 1 });
+    window.addEventListener('devicemotion', hareket);
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+    setTimeout(function () { if (sensorSayisi < 10) $('sensorUyari').classList.remove('gizli'); }, 2500);
+  }
+
+  function sureBaslat() {
+    baslangic = performance.now() / 1000;
+    var t0 = Date.now();
+    sureZamanlayici = setInterval(function () {
+      var s = Math.floor((Date.now() - t0) / 1000);
+      $('sure').textContent = String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+    }, 250);
+  }
+
+  function goruşmeEkrani() {
+    $('ekranBasla').classList.add('gizli');
+    $('ekranGorusme').classList.remove('gizli');
+    if ($('geriBildirim').checked) $('geriAlan').classList.remove('gizli');
+  }
+
+  // --- "112'yi ara" ---
+  $('araBtn').addEventListener('click', async function () {
+    var kod = $('odaKodu').value.trim();
+    if (!kod) { $('ayarlar').open = true; alert('Önce araştırmacı ayarlarından oda kodunu girin.'); return; }
+    goruşmeEkrani();
+    caldirBaslat();
+    await izinlerVeSensor();
+    sureBaslat();
+    try {
+      yerelAkis = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false });
+    } catch (e) {
+      $('durum').textContent = 'Mikrofon izni verilmedi!'; caldirDurdur(); return;
+    }
+    peer = new Peer(KPR_PEER_AYAR);
+    peer.on('open', function () {
+      var hedef = KPR_ONEK + kod;
+      var meta = { katilimci: $('katilimci').value.trim() };
+      baglanti = peer.connect(hedef, { reliable: true, metadata: meta });
+      baglanti.on('open', function () { baglanti.send({ tip: 'merhaba', katilimci: meta.katilimci }); });
+      baglanti.on('close', bitir);
+      cagri = peer.call(hedef, yerelAkis, { metadata: meta });
+      cagri.on('stream', function (uzak) {
+        caldirDurdur();
+        cagriBasladi = Date.now();
+        $('uzakSes').srcObject = uzak;
+        $('uzakSes').play().catch(function () {});
+        $('durum').textContent = '112 Acil Çağrı Merkezi – bağlandı';
+      });
+      cagri.on('close', bitir);
+    });
+    peer.on('error', function (err) {
+      caldirDurdur();
+      $('durum').textContent = err.type === 'peer-unavailable'
+        ? 'Panel bulunamadı. Panel açık mı, oda kodu doğru mu?'
+        : 'Bağlantı hatası: ' + err.type;
+    });
+  });
+
+  // --- bağlantısız test ---
+  $('testBtn').addEventListener('click', async function () {
+    cevrimdisi = true;
+    $('geriBildirim').checked = true;
+    goruşmeEkrani();
+    $('durum').textContent = 'TEST MODU – bağlantı yok';
+    await izinlerVeSensor();
+    sureBaslat();
+  });
+
+  var bitti = false;
+  function bitir() {
+    if (bitti) return; bitti = true;
+    caldirDurdur();
+    clearInterval(sureZamanlayici);
+    window.removeEventListener('devicemotion', hareket);
+    try { if (baglanti && baglanti.open) baglanti.send({ tip: 'bitti' }); } catch (e) {}
+    setTimeout(function () {
+      try { if (cagri) cagri.close(); } catch (e) {}
+      try { if (baglanti) baglanti.close(); } catch (e) {}
+      try { if (peer) peer.destroy(); } catch (e) {}
+    }, 300);
+    if (yerelAkis) yerelAkis.getTracks().forEach(function (tr) { tr.stop(); });
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} }
+    $('durum').textContent = 'Görüşme bitti';
+    $('bitirBtn').textContent = 'Yeni görüşme';
+    $('hamBtn').classList.remove('gizli');
+  }
+
+  $('bitirBtn').addEventListener('click', function () {
+    if (bitti) { location.reload(); return; }
+    bitir();
+  });
+
+  $('hamBtn').addEventListener('click', function () {
+    var kat = $('katilimci').value.trim() || 'katilimci';
+    kprCsvIndir('ham_' + kat + '_' + kprZamanDamgasi() + '.csv',
+      [['zaman_sn', 'ax', 'ay', 'az']].concat(ham));
+    kprCsvIndir('basilar_telefon_' + kat + '_' + kprZamanDamgasi() + '.csv',
+      [['zaman_sn', 'basi_no', 'hiz_dk', 'derinlik_cm']].concat(basilar.map(function (b) {
+        return [kprSayi(b.t, 3), b.no, kprSayi(b.hiz, 1), kprSayi(b.derinlik, 2)];
+      })));
+  });
+})();
+</script>
+</body>
+</html>
