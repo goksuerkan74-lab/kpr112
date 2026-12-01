@@ -50,6 +50,11 @@
     </div>
   </div>
 
+  <div class="kart gizli" id="linkKart" style="font-size:18px">
+    📱 Telefonda Chrome ile bu adresi açın (oda kodu içinde hazır):<br>
+    <b id="telLink" style="font-size:22px; word-break:break-all; user-select:all"></b>
+  </div>
+
   <!-- Seans bilgileri -->
   <div class="kart">
     <div class="satir">
@@ -155,6 +160,9 @@
       durum('Hazır – çağrı bekleniyor');
       $('odaGoster').textContent = kod;
       $('kurulum').classList.add('gizli');
+      var link = location.href.replace(/panel\.html.*$/, '') + 'uygulayici.html?oda=' + kod;
+      $('telLink').textContent = link;
+      $('linkKart').classList.remove('gizli');
     });
     peer.on('error', function (err) {
       if (err.type === 'unavailable-id') durum('Bu oda kodu kullanımda. Başka bir kod deneyin.');
