@@ -10,6 +10,12 @@ var KPR_PEER_AYAR = {
   }
 };
 
+// Saat için yedek bağlantı yolu (WebRTC çalışmazsa): ücretsiz, hesap gerektirmeyen
+// herkese açık MQTT sunucusu. Sadece bası sayıları gider; kimlik bilgisi göndermeyin
+// (katılımcı no olarak kod kullanın).
+var KPR_MQTT_URL = 'wss://broker.emqx.io:8084/mqtt';
+function kprMqttKonu(oda) { return 'kpr112-arastirma/' + oda + '/saat'; }
+
 function kprCsvIndir(dosyaAdi, satirlar) {
   var metin = satirlar.map(function (s) {
     return s.map(function (h) {

@@ -37,6 +37,7 @@
 <header>
   <h1>🚑 Simüle 112 – Dispeçer Paneli</h1>
   <div>Oda kodu: <b id="odaGoster">–</b></div>
+  <div id="saatDurum" title="Galaxy Watch bağlantısı">⌚ Saat: bağlı değil</div>
   <div id="durum">Başlatılmadı</div>
 </header>
 
@@ -52,7 +53,9 @@
 
   <div class="kart gizli" id="linkKart" style="font-size:18px">
     📱 Telefonda Chrome ile bu adresi açın (oda kodu içinde hazır):<br>
-    <b id="telLink" style="font-size:22px; word-break:break-all; user-select:all"></b>
+    <b id="telLink" style="font-size:22px; word-break:break-all; user-select:all"></b><br><br>
+    ⌚ Saatte Samsung Internet ile bu adresi açın:<br>
+    <b id="saatLink" style="font-size:22px; word-break:break-all; user-select:all"></b>
   </div>
 
   <!-- Seans bilgileri -->
@@ -63,6 +66,12 @@
         <select id="grup">
           <option value="A">A – Kontrol (veri gizli, sadece sesli yönlendirme)</option>
           <option value="B" selected>B – Müdahale (canlı veri görünür)</option>
+        </select>
+      </label>
+      <label>Ölçüm kaynağı
+        <select id="kaynak">
+          <option value="saat">⌚ Saat (Galaxy Watch)</option>
+          <option value="telefon">📱 Telefon</option>
         </select>
       </label>
       <button id="csvBtn">Seans verisini indir (CSV)</button>
@@ -104,13 +113,17 @@
 <audio id="uzakSes" autoplay></audio>
 
 <script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
 <script src="ortak.js"></script>
 <script>
 (function () {
   'use strict';
   var $ = function (id) { return document.getElementById(id); };
   var peer = null, gelenCagri = null, aktifCagri = null, baglanti = null, yerelAkis = null;
-  var basilar = [];        // seans kaydı
+  var basilar = [];        // seans kaydı (telefon + saat, kaynak sütunuyla)
+  var hamSaat = [];        // saatten gelen ham ivme verisi
+  var gorulen = {};        // çift kayıt önleme (oturum:sira)
+  var saatSonVeri = null, saatYol = null, saatOturum = null, mq = null;
   var olaylar = [];        // çağrı başlangıç/bitiş vb.
   var sonBasiZamani = null, cagriBaslangic = null, sureZam = null;
   var sesBaglam = null, zilZam = null;
@@ -126,6 +139,23 @@
     if (!a) ciz();
   }
   grupGoster();
+
+  $('kaynak').value = localStorage.getItem('kpr_panel_kaynak') || 'saat';
+  $('kaynak').addEventListener('change', function () {
+    localStorage.setItem('kpr_panel_kaynak', $('kaynak').value);
+    sonBasiZamani = null; ekranYenile();
+  });
+  function secili() { return $('kaynak').value; }
+  function gosterilen() { return basilar.filter(function (b) { return b.kaynak === secili(); }); }
+
+  function saatDurumGoster() {
+    var el = $('saatDurum');
+    if (!saatYol) { el.textContent = '⌚ Saat: bağlı değil'; return; }
+    var sn = saatSonVeri ? Math.round((Date.now() - saatSonVeri) / 1000) : null;
+    el.textContent = '⌚ Saat: bağlı (' + (saatYol === 'p2p' ? 'doğrudan' : 'yedek yol') + ')' +
+      (sn !== null ? (sn <= 2 ? ' • veri geliyor' : ' • ' + sn + ' sn önce') : '');
+  }
+  setInterval(saatDurumGoster, 1000);
 
   function durum(m) { $('durum').textContent = m; }
   function olay(m) { olaylar.push([new Date().toISOString(), m]); }
@@ -162,8 +192,10 @@
       $('kurulum').classList.add('gizli');
       var link = location.href.replace(/panel\.html.*$/, '') + 'uygulayici.html?oda=' + kod;
       $('telLink').textContent = link;
+      $('saatLink').textContent = link.replace('uygulayici.html', 'saat.html');
       $('linkKart').classList.remove('gizli');
     });
+    mqttBaslat(kod);
     peer.on('error', function (err) {
       if (err.type === 'unavailable-id') durum('Bu oda kodu kullanımda. Başka bir kod deneyin.');
       else durum('Hata: ' + err.type);
@@ -172,9 +204,16 @@
     peer.on('disconnected', function () { durum('Sunucu bağlantısı koptu, yeniden bağlanıyor…'); peer.reconnect(); });
 
     peer.on('connection', function (c) {
+      var md = c.metadata || {};
+      if (md.kaynak === 'saat') {
+        if (md.test) { olay('saat bağlantı testi'); c.on('data', function () {}); return; }
+        c.on('data', function (m) { veriGeldi(m, 'saat', 'p2p'); });
+        c.on('close', function () { olay('saat doğrudan bağlantısı kapandı'); });
+        return;
+      }
       baglanti = c;
-      if (c.metadata && c.metadata.katilimci && !$('katilimci').value) $('katilimci').value = c.metadata.katilimci;
-      c.on('data', veriGeldi);
+      if (md.katilimci && !$('katilimci').value) $('katilimci').value = md.katilimci;
+      c.on('data', function (m) { veriGeldi(m, 'telefon', 'p2p'); });
       c.on('close', function () { olay('veri bağlantısı kapandı'); });
     });
 
@@ -189,6 +228,20 @@
       call.on('close', gorusmeBitti);
     });
   });
+
+  // --- saat için yedek yol (MQTT) ---
+  function mqttBaslat(kod) {
+    try {
+      if (!window.mqtt) return;
+      if (mq) { try { mq.end(true); } catch (e) {} }
+      mq = mqtt.connect(KPR_MQTT_URL, { clientId: 'kprpanel_' + Math.random().toString(36).slice(2, 10), reconnectPeriod: 2000 });
+      mq.on('connect', function () { mq.subscribe(kprMqttKonu(kod), { qos: 1 }); });
+      mq.on('message', function (konu, yuk) {
+        var m; try { m = JSON.parse(yuk.toString()); } catch (e) { return; }
+        veriGeldi(m, 'saat', 'mqtt');
+      });
+    } catch (e) {}
+  }
 
   // --- cevapla ---
   $('cevapBtn').addEventListener('click', async function () {
@@ -228,25 +281,59 @@
   }
 
   // --- veri ---
-  function veriGeldi(m) {
+  function veriGeldi(m, kaynak, yol) {
     if (!m || !m.tip) return;
-    if (m.tip === 'merhaba') { olay('telefon bağlandı, katılımcı=' + (m.katilimci || '')); return; }
-    if (m.tip === 'bitti') { gorusmeBitti(); return; }
+    if (kaynak === 'saat') {
+      if (m.oturum && m.sira) {           // aynı mesaj iki yoldan gelirse bir kez say
+        var anahtar = m.oturum + ':' + m.sira;
+        if (gorulen[anahtar]) return;
+        gorulen[anahtar] = 1;
+      }
+      saatYol = yol; saatSonVeri = Date.now();
+      if (m.oturum && m.oturum !== saatOturum) { saatOturum = m.oturum; }
+      if (m.tip === 'merhaba') {
+        olay('saat bağlandı (' + yol + '), katılımcı=' + (m.katilimci || ''));
+        if (m.katilimci && !$('katilimci').value) $('katilimci').value = m.katilimci;
+        return;
+      }
+      if (m.tip === 'bitti') { olay('saat ölçümü bitirdi'); return; }   // saat bitirince telefon görüşmesi sürer
+      if (m.tip === 'ham') {
+        var simdi = new Date().toISOString();
+        (m.d || []).forEach(function (r) { hamSaat.push([m.oturum || '', r[0], r[1], r[2], r[3], simdi]); });
+        return;
+      }
+    } else {
+      if (m.tip === 'merhaba') { olay('telefon bağlandı, katılımcı=' + (m.katilimci || '')); return; }
+      if (m.tip === 'bitti') { gorusmeBitti(); return; }
+    }
     if (m.tip !== 'basi') return;
+    m.kaynak = kaynak;
+    m.yol = yol;
     m.alinan = new Date().toISOString();
-    m.gorunur = $('grup').value === 'B';
+    m.gorunur = $('grup').value === 'B' && kaynak === secili();
     basilar.push(m);
+    if (kaynak !== secili()) return;     // seçili olmayan kaynak sadece kaydedilir
     sonBasiZamani = Date.now();
-    $('vSay').textContent = m.no;
-    if (m.hiz !== null) { $('vHiz').textContent = Math.round(m.hiz); $('vHiz').className = renk(m.hiz, 100, 120); }
-    if (m.derinlik !== null) { $('vDer').textContent = m.derinlik.toFixed(1).replace('.', ','); $('vDer').className = renk(m.derinlik, 5, 6); }
-    oneriGuncelle();
+    ekranYenile();
+  }
+
+  function ekranYenile() {
+    var d = gosterilen();
+    var son = d.length ? d[d.length - 1] : null;
+    $('vSay').textContent = son ? son.no : '0';
+    var sh = d.filter(function (b) { return b.hiz !== null; }).pop();
+    var sd = d.filter(function (b) { return b.derinlik !== null; }).pop();
+    if (sh) { $('vHiz').textContent = Math.round(sh.hiz); $('vHiz').className = renk(sh.hiz, 100, 120); }
+    else { $('vHiz').textContent = '–'; $('vHiz').className = 'notr'; }
+    if (sd) { $('vDer').textContent = sd.derinlik.toFixed(1).replace('.', ','); $('vDer').className = renk(sd.derinlik, 5, 6); }
+    else { $('vDer').textContent = '–'; $('vDer').className = 'notr'; }
+    if (d.length) oneriGuncelle();
     if ($('grup').value === 'B') ciz();
   }
   function renk(x, a, b) { return x >= a && x <= b ? 'iyi' : 'kotu'; }
 
   function sonOrtalama(alan, n) {
-    var d = basilar.filter(function (b) { return b[alan] !== null; }).slice(-n);
+    var d = gosterilen().filter(function (b) { return b[alan] !== null; }).slice(-n);
     if (d.length < 2) return null;
     return d.reduce(function (s, b) { return s + b[alan]; }, 0) / d.length;
   }
@@ -296,7 +383,7 @@
       x.beginPath(); x.moveTo(sol, y(v)); x.lineTo(sol + gW, y(v)); x.stroke();
       x.fillText(String(Math.round(v * 10) / 10), 2, y(v) + 4);
     }
-    var d = basilar.filter(function (b) { return b[alan] !== null; }).slice(-40);
+    var d = gosterilen().filter(function (b) { return b[alan] !== null; }).slice(-40);
     var w = gW / 40;
     d.forEach(function (b, i) {
       var val = b[alan], iyi = val >= hedefA && val <= hedefB;
@@ -317,17 +404,26 @@
   $('csvBtn').addEventListener('click', function () {
     var kat = $('katilimci').value.trim() || 'katilimci';
     var grup = $('grup').value;
-    var satir = [['katilimci', 'grup', 'alinan_zaman', 'telefon_zaman_sn', 'basi_no', 'hiz_dk', 'derinlik_cm', 'dispecer_veriyi_goruyor']];
+    var zd = kprZamanDamgasi();
+    var satir = [['katilimci', 'grup', 'kaynak', 'alinan_zaman', 'cihaz_zaman_sn', 'basi_no', 'hiz_dk', 'derinlik_cm', 'dispecer_veriyi_goruyor', 'baglanti_yolu']];
     basilar.forEach(function (b) {
-      satir.push([kat, grup, b.alinan, kprSayi(b.t, 3), b.no, kprSayi(b.hiz, 1), kprSayi(b.derinlik, 2), b.gorunur ? 'evet' : 'hayir']);
+      satir.push([kat, grup, b.kaynak, b.alinan, kprSayi(b.t, 3), b.no, kprSayi(b.hiz, 1), kprSayi(b.derinlik, 2), b.gorunur ? 'evet' : 'hayir', b.yol || '']);
     });
-    kprCsvIndir('seans_' + kat + '_grup' + grup + '_' + kprZamanDamgasi() + '.csv', satir);
-    kprCsvIndir('olaylar_' + kat + '_' + kprZamanDamgasi() + '.csv', [['zaman', 'olay']].concat(olaylar));
+    kprCsvIndir('seans_' + kat + '_grup' + grup + '_' + zd + '.csv', satir);
+    kprCsvIndir('olaylar_' + kat + '_' + zd + '.csv', [['zaman', 'olay']].concat(olaylar));
+    if (hamSaat.length) {
+      setTimeout(function () {
+        kprCsvIndir('ham_saat_' + kat + '_' + zd + '.csv',
+          [['saat_oturum', 'zaman_sn', 'ax', 'ay', 'az', 'panele_ulasma']].concat(hamSaat.map(function (r) {
+            return [r[0], kprSayi(r[1], 4), kprSayi(r[2], 3), kprSayi(r[3], 3), kprSayi(r[4], 3), r[5]];
+          })));
+      }, 400);
+    }
   });
 
   $('temizleBtn').addEventListener('click', function () {
     if (basilar.length && !confirm('Bu seansın verisi silinecek. İndirdiniz mi?')) return;
-    basilar = []; olaylar = []; sonBasiZamani = null;
+    basilar = []; olaylar = []; sonBasiZamani = null; hamSaat = []; gorulen = {};
     $('katilimci').value = ''; $('vHiz').textContent = '–'; $('vDer').textContent = '–';
     $('vSay').textContent = '0'; $('vDur').textContent = '–'; $('sure').textContent = '00:00';
     $('vHiz').className = $('vDer').className = 'notr';

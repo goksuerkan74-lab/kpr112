@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>KPR Saat</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #000; color: #eee; font-family: system-ui, sans-serif; text-align: center; }
+  .ekran { min-height: 100vh; padding: 14vw 10vw 16vw; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3vw; }
+  .gizli { display: none !important; }
+  h1 { font-size: 7vw; margin: 0; color: #ef5350; }
+  label { display: block; width: 100%; font-size: 5.5vw; text-align: left; margin-top: 1vw; }
+  input[type=text], input[type=number] { width: 100%; font-size: 7vw; padding: 1vw 2vw; background: #222; color: #fff; border: 1px solid #555; border-radius: 3vw; }
+  .kutucuk { display: flex; align-items: center; gap: 2vw; font-size: 5.5vw; }
+  .kutucuk input { width: 6vw; height: 6vw; }
+  button { border: 0; border-radius: 5vw; font-size: 7vw; padding: 3vw 5vw; width: 100%; cursor: pointer; }
+  #baslaBtn { background: #d32f2f; color: #fff; font-weight: 700; font-size: 9vw; padding: 5vw; }
+  #durBtn { background: #444; color: #fff; }
+  .ikincil { background: #263238; color: #cfd8dc; font-size: 5.5vw; }
+  #baglanti { font-size: 5.5vw; }
+  .nokta { display: inline-block; width: 3.5vw; height: 3.5vw; border-radius: 50%; background: #777; margin-right: 1vw; vertical-align: middle; }
+  .yesil { background: #43a047; } .sari { background: #fbc02d; } .kirmizi { background: #e53935; }
+  .rakamlar { display: flex; gap: 3vw; width: 100%; justify-content: center; }
+  .rakam { flex: 1; background: #1a1a1a; border-radius: 4vw; padding: 2vw 1vw; }
+  .rakam small { display: block; font-size: 4.5vw; color: #aaa; }
+  .rakam b { display: block; font-size: 15vw; font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .iyi { color: #66bb6a; } .kotu { color: #ef5350; }
+  #olcuyor { font-size: 9vw; }
+  #sayac { font-size: 6vw; color: #aaa; }
+  #uyari { font-size: 5vw; background: #5d4037; border-radius: 3vw; padding: 2vw; }
+  #testSonuc { font-size: 4.8vw; text-align: left; color: #cfd8dc; white-space: pre-line; }
+  small.not { font-size: 4.2vw; color: #888; }
+</style>
+</head>
+<body>
+
+<!-- 1. Ayar / başlangıç ekranı -->
+<div id="ekranAyar" class="ekran">
+  <h1>⌚ KPR Saat</h1>
+  <label>Oda kodu
+    <input id="odaKodu" type="text" inputmode="numeric"></label>
+  <label>Katılımcı no
+    <input id="katilimci" type="text"></label>
+  <label class="kutucuk"><input id="goster" type="checkbox"> Saatte hız/derinlik göster</label>
+  <label>Kalibrasyon
+    <input id="kalibrasyon" type="number" step="0.01" value="1.00"></label>
+  <button id="baslaBtn">BAŞLA</button>
+  <button class="ikincil" id="testBtn">Sensör + bağlantı testi</button>
+  <div id="testSonuc"></div>
+  <small class="not">Ayarlar bu saatte saklanır.</small>
+</div>
+
+<!-- 2. Ölçüm ekranı -->
+<div id="ekranOlcum" class="ekran gizli">
+  <div id="baglanti"><span class="nokta" id="nokta"></span><span id="baglantiYazi">Bağlanıyor…</span></div>
+  <div id="rakamAlani" class="rakamlar gizli">
+    <div class="rakam"><small>Hız /dk</small><b id="gHiz">–</b></div>
+    <div class="rakam"><small>Derinlik cm</small><b id="gDer">–</b></div>
+  </div>
+  <div id="olcuyor">● Ölçülüyor</div>
+  <div id="sayac">Bası: 0</div>
+  <div id="uyari" class="gizli"></div>
+  <button id="durBtn">Bitir</button>
+</div>
+
+<script src="peerjs.min.js"></script>
+<script src="mqtt.min.js"></script>
+<script src="ortak.js"></script>
+<script src="kpr-olcum.js"></script>
+<script>
+(function () {
+  'use strict';
+  var $ = function (id) { return document.getElementById(id); };
+
+  // ---------- ayarları hatırla ----------
+  ['odaKodu', 'katilimci', 'kalibrasyon'].forEach(function (id) {
+    var k = localStorage.getItem('kprsaat_' + id); if (k !== null) $(id).value = k;
+    $(id).addEventListener('change', function () { localStorage.setItem('kprsaat_' + id, $(id).value); });
+  });
+  var adresOda = new URLSearchParams(location.search).get('oda');
+  if (adresOda) { $('odaKodu').value = adresOda; localStorage.setItem('kprsaat_odaKodu', adresOda); }
+  $('goster').checked = localStorage.getItem('kprsaat_goster') === '1';
+  $('goster').addEventListener('change', function () { localStorage.setItem('kprsaat_goster', $('goster').checked ? '1' : '0'); });
+
+  // ---------- durum ----------
+  var oturum = Math.random().toString(36).slice(2, 10);   // bu ölçümün kimliği
+  var sira = 0;                 // gönderilen her mesajın sıra numarası (çift kaydı önlemek için)
+  var kuyruk = [];              // bağlantı yokken biriken mesajlar (veri kaybolmaz)
+  var peer = null, p2p = null, p2pAcik = false;
+  var mq = null, mqAcik = false, konu = '';
+  var olcer = null, baslangic = null, hamTampon = [], hamZam = null, wakeLock = null;
+  var sensorSayisi = 0, sonSensor = 0, calisiyor = false;
+
+  function baglantiGoster() {
+    var n = $('nokta'), y = $('baglantiYazi');
+    if (p2pAcik) { n.className = 'nokta yesil'; y.textContent = 'Panele bağlı'; }
+    else if (mqAcik) { n.className = 'nokta yesil'; y.textContent = 'Panele bağlı (yedek yol)'; }
+    else { n.className = 'nokta kirmizi'; y.textContent = 'Bağlantı yok – kaydediliyor (' + kuyruk.length + ')'; }
+  }
+
+  // ---------- gönderme: önce doğrudan yol (WebRTC), olmazsa yedek yol (MQTT), o da yoksa sıraya al ----------
+  function gonder(m) {
+    m.kaynak = 'saat'; m.oturum = oturum; m.sira = ++sira;
+    kuyruk.push(m);
+    bosalt();
+  }
+  function bosalt() {
+    while (kuyruk.length) {
+      var m = kuyruk[0];
+      try {
+        if (p2pAcik && p2p && p2p.open) p2p.send(m);
+        else if (mqAcik && mq) mq.publish(konu, JSON.stringify(m), { qos: 1 });
+        else break;
+      } catch (e) { break; }
+      kuyruk.shift();
+    }
+    baglantiGoster();
+  }
+
+  function baglan(kod, katilimci) {
+    // Yol 1: PeerJS / WebRTC (telefonla aynı yol)
+    try {
+      if (window.RTCPeerConnection && window.Peer) {
+        peer = new Peer(KPR_PEER_AYAR);
+        peer.on('open', function () {
+          p2p = peer.connect(KPR_ONEK + kod, { reliable: true, metadata: { kaynak: 'saat', katilimci: katilimci } });
+          p2p.on('open', function () {
+            p2pAcik = true;
+            p2p.send({ tip: 'merhaba', kaynak: 'saat', katilimci: katilimci, oturum: oturum, yol: 'p2p' });
+            bosalt();
+          });
+          p2p.on('close', function () { p2pAcik = false; baglantiGoster(); });
+          p2p.on('error', function () { p2pAcik = false; baglantiGoster(); });
+        });
+        peer.on('error', function () { p2pAcik = false; baglantiGoster(); });
+        peer.on('disconnected', function () { try { peer.reconnect(); } catch (e) {} });
+      }
+    } catch (e) {}
+    // Yol 2: MQTT (yedek) – her zaman paralel açılır, P2P yoksa kullanılır
+    try {
+      if (window.mqtt) {
+        konu = kprMqttKonu(kod);
+        mq = mqtt.connect(KPR_MQTT_URL, { clientId: 'kprsaat_' + oturum, reconnectPeriod: 2000, connectTimeout: 8000 });
+        mq.on('connect', function () {
+          var ilk = !mqAcik; mqAcik = true;
+          if (ilk) mq.publish(konu, JSON.stringify({ tip: 'merhaba', kaynak: 'saat', katilimci: katilimci, oturum: oturum, yol: 'mqtt' }));
+          bosalt();
+        });
+        mq.on('close', function () { mqAcik = false; baglantiGoster(); });
+        mq.on('offline', function () { mqAcik = false; baglantiGoster(); });
+      }
+    } catch (e) {}
+  }
+
+  // ---------- sensör ----------
+  function hareket(e) {
+    var g = e.accelerationIncludingGravity;
+    if (!g || g.x === null) return;
+    sensorSayisi++; sonSensor = Date.now();
+    if (!calisiyor) return;
+    var t = e.timeStamp / 1000;
+    if (baslangic === null) baslangic = t;
+    hamTampon.push([+(t - baslangic).toFixed(4), +g.x.toFixed(3), +g.y.toFixed(3), +g.z.toFixed(3)]);
+    olcer.ekle(t, g.x, g.y, g.z);
+  }
+
+  function basiGeldi(b) {
+    var kayit = { tip: 'basi', t: +(b.t - baslangic).toFixed(3), no: b.no,
+                  hiz: b.hiz === null ? null : +b.hiz.toFixed(1),
+                  derinlik: b.derinlik === null ? null : +b.derinlik.toFixed(2) };
+    gonder(kayit);
+    $('sayac').textContent = 'Bası: ' + b.no;
+    if (b.hiz !== null) { $('gHiz').textContent = Math.round(b.hiz); $('gHiz').className = (b.hiz >= 100 && b.hiz <= 120) ? 'iyi' : 'kotu'; }
+    if (b.derinlik !== null) { $('gDer').textContent = b.derinlik.toFixed(1); $('gDer').className = (b.derinlik >= 5 && b.derinlik <= 6) ? 'iyi' : 'kotu'; }
+  }
+
+  async function ekraniAcikTut() {
+    try { if ('wakeLock' in navigator) wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {}
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && calisiyor) ekraniAcikTut();
+  });
+
+  async function sensorIzni() {
+    if (window.DeviceMotionEvent && typeof DeviceMotionEvent.requestPermission === 'function') {
+      try { await DeviceMotionEvent.requestPermission(); } catch (e) {}
+    }
+    window.addEventListener('devicemotion', hareket);
+  }
+
+  // ---------- BAŞLA ----------
+  $('baslaBtn').addEventListener('click', async function () {
+    var kod = $('odaKodu').value.trim();
+    if (!kod) { alert('Önce oda kodunu yazın (panelde yazan).'); return; }
+    var kat = $('katilimci').value.trim();
+    localStorage.setItem('kprsaat_odaKodu', kod);
+    $('ekranAyar').classList.add('gizli');
+    $('ekranOlcum').classList.remove('gizli');
+    if ($('goster').checked) { $('rakamAlani').classList.remove('gizli'); $('olcuyor').classList.add('gizli'); }
+    olcer = new KPROlcer({ onBasi: basiGeldi, kalibrasyon: parseFloat($('kalibrasyon').value) || 1 });
+    await sensorIzni();
+    await ekraniAcikTut();
+    calisiyor = true;
+    baglan(kod, kat);
+    baglantiGoster();
+    // ham sensör verisi yarım saniyede bir paket halinde gönderilir (panelde CSV olarak indirilir)
+    hamZam = setInterval(function () {
+      if (hamTampon.length) { gonder({ tip: 'ham', d: hamTampon }); hamTampon = []; }
+      var bosluk = (Date.now() - sonSensor) / 1000;
+      if (sensorSayisi < 10 && baslangic === null) uyar('Hareket sensörü veri vermiyor. Samsung Internet ile açtığınızdan emin olun.');
+      else if (bosluk > 1.5) uyar('Sensör durdu! Ekran kapanmış olabilir.');
+      else uyar(null);
+    }, 500);
+  });
+
+  function uyar(m) { $('uyari').textContent = m || ''; $('uyari').classList.toggle('gizli', !m); }
+
+  // ---------- BİTİR ----------
+  var bitti = false;
+  $('durBtn').addEventListener('click', function () {
+    if (bitti) { location.reload(); return; }
+    bitti = true; calisiyor = false;
+    clearInterval(hamZam);
+    window.removeEventListener('devicemotion', hareket);
+    if (hamTampon.length) { gonder({ tip: 'ham', d: hamTampon }); hamTampon = []; }
+    gonder({ tip: 'bitti' });
+    if (wakeLock) { try { wakeLock.release(); } catch (e) {} }
+    $('olcuyor').textContent = 'Bitti';
+    $('olcuyor').classList.remove('gizli');
+    $('durBtn').textContent = 'Yeni ölçüm';
+    // kuyrukta veri kaldıysa gönderilene kadar bağlantıları açık tut
+    var bekle = setInterval(function () {
+      if (!kuyruk.length) {
+        clearInterval(bekle);
+        setTimeout(function () {
+          try { if (p2p) p2p.close(); } catch (e) {}
+          try { if (peer) peer.destroy(); } catch (e) {}
+          try { if (mq) mq.end(); } catch (e) {}
+        }, 1000);
+      }
+    }, 500);
+  });
+
+  // ---------- TEST ----------
+  $('testBtn').addEventListener('click', async function () {
+    var out = $('testSonuc'), sat = [];
+    function yaz() { out.textContent = sat.join('\n'); }
+    sat.push('Test ediliyor… saati 3 sn hafifçe sallayın'); yaz();
+    var n0 = sensorSayisi; await sensorIzni();
+    var wl = 'wakeLock' in navigator;
+    var rtc = !!window.RTCPeerConnection;
+    var mqSonuc = 'deneniyor…';
+    var kod = $('odaKodu').value.trim() || 'test';
+    try {
+      var tmq = mqtt.connect(KPR_MQTT_URL, { clientId: 'kprtest_' + oturum, reconnectPeriod: 0, connectTimeout: 6000 });
+      tmq.on('connect', function () { mqSonuc = 'VAR ✓'; tmq.end(); });
+      tmq.on('error', function () { mqSonuc = 'YOK ✗'; });
+    } catch (e) { mqSonuc = 'YOK ✗'; }
+    var p2pSonuc = rtc ? 'deneniyor…' : 'YOK ✗';
+    if (rtc && window.Peer) {
+      try {
+        var tp = new Peer(KPR_PEER_AYAR);
+        tp.on('open', function () {
+          var c = tp.connect(KPR_ONEK + kod, { reliable: true, metadata: { kaynak: 'saat', test: true } });
+          c.on('open', function () { p2pSonuc = 'panele bağlandı ✓'; setTimeout(function () { tp.destroy(); }, 500); });
+          tp.on('error', function (e) { p2pSonuc = e.type === 'peer-unavailable' ? 'sunucu ✓ (panel kapalı)' : 'hata: ' + e.type; });
+        });
+      } catch (e) { p2pSonuc = 'hata'; }
+    }
+    setTimeout(function () {
+      var hz = (sensorSayisi - n0) / 3;
+      sat = [
+        'Sensör: ' + (hz > 20 ? 'VAR ✓ (' + Math.round(hz) + ' Hz)' : hz > 0 ? 'zayıf (' + Math.round(hz) + ' Hz)' : 'YOK ✗'),
+        'Ekranı açık tutma: ' + (wl ? 'VAR ✓' : 'YOK – ekran zaman aşımını uzatın'),
+        'Doğrudan yol (WebRTC): ' + p2pSonuc,
+        'Yedek yol (MQTT): ' + mqSonuc
+      ];
+      yaz();
+    }, 3500);
+    setTimeout(function () { sat[2] = 'Doğrudan yol (WebRTC): ' + p2pSonuc; sat[3] = 'Yedek yol (MQTT): ' + mqSonuc; yaz(); }, 8000);
+  });
+})();
+</script>
+</body>
+</html>
